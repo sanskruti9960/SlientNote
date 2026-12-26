@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
@@ -7,9 +9,16 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val hasReleaseKeystore = keystorePropertiesFile.exists()
+if (hasReleaseKeystore) {
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+
 android {
     namespace = "com.example.silencesync"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(flutter.compileSdkVersion, 35)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -23,17 +32,63 @@ android {
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = maxOf(flutter.targetSdkVersion, 35)
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                val storeFilePath = keystoreProperties.getProperty("storeFile")
+                val storePass = keystoreProperties.getProperty("storePassword")
+                val alias = keystoreProperties.getProperty("keyAlias")
+                val keyPass = keystoreProperties.getProperty("keyPassword")
+
+                require(!storeFilePath.isNullOrBlank()) { "storeFile is missing in android/keystore.properties" }
+                require(!storePass.isNullOrBlank()) { "storePassword is missing in android/keystore.properties" }
+                require(!alias.isNullOrBlank()) { "keyAlias is missing in android/keystore.properties" }
+                require(!keyPass.isNullOrBlank()) { "keyPassword is missing in android/keystore.properties" }
+
+                val resolvedStoreFile = rootProject.file(storeFilePath)
+                require(resolvedStoreFile.exists()) {
+                    "Release keystore file not found at: ${resolvedStoreFile.absolutePath}"
+                }
+
+                storeFile = resolvedStoreFile
+                storePassword = storePass
+                keyAlias = alias
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                null
+            }
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val isReleaseSigningTask = allTasks.any { task ->
+        task.project == project &&
+            task.name.contains("Release", ignoreCase = false) &&
+            (task.name.startsWith("assemble") ||
+                task.name.startsWith("bundle") ||
+                task.name.startsWith("package") ||
+                task.name.startsWith("validateSigning"))
+    }
+    if (isReleaseSigningTask && !hasReleaseKeystore) {
+        throw GradleException(
+            "Release signing is not configured. Copy android/keystore.properties.example to " +
+                "android/keystore.properties and generate your .jks release keystore before " +
+                "building a release APK or AAB (debug-signed APKs trigger Google Play Protect blocks)."
+        )
     }
 }
 
